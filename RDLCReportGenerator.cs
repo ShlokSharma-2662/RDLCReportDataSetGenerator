@@ -1,6 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Microsoft.Extensions.Logging;
 using System.Data;
 
 namespace RDLCReportDataSetGenerator
@@ -9,11 +10,13 @@ namespace RDLCReportDataSetGenerator
     {
         private readonly string _modelsDirectory;
         private readonly string _xsdOutputDirectory;
+        private readonly ILogger<RDLCReportGenerator> _logger;
 
-        public RDLCReportGenerator(string modelsDirectory, string xsdOutputDirectory)
+        public RDLCReportGenerator(string modelsDirectory, string xsdOutputDirectory, ILogger<RDLCReportGenerator> logger)
         {
             _modelsDirectory = modelsDirectory ?? throw new ArgumentNullException(nameof(modelsDirectory));
             _xsdOutputDirectory = xsdOutputDirectory ?? throw new ArgumentNullException(nameof(xsdOutputDirectory));
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         }
 
         /// <summary>
@@ -28,8 +31,32 @@ namespace RDLCReportDataSetGenerator
             if (string.IsNullOrWhiteSpace(dataSetName))
                 throw new ArgumentException("DataSet name cannot be null or empty.", nameof(dataSetName));
 
-            var dataSet = new DataSet(dataSetName);
+            string xsdFilePath = Path.Combine(_xsdOutputDirectory, $"{dataSetName}.xsd");
+
+            // 1. Load existing DataSet if it exists; otherwise create a new one.
+            DataSet dataSet;
+            if (File.Exists(xsdFilePath))
+            {
+                _logger.LogDebug("Loading existing XSD from {Path}", xsdFilePath);
+                dataSet = new DataSet();
+                try
+                {
+                    dataSet.ReadXmlSchema(xsdFilePath);
+                }
+                catch (Exception ex)
+                {
+                    throw new InvalidOperationException($"Existing XSD file is invalid or corrupted: {xsdFilePath}", ex);
+                }
+                dataSet.DataSetName = dataSetName;
+            }
+            else
+            {
+                _logger.LogDebug("Creating new DataSet {DataSetName}", dataSetName);
+                dataSet = new DataSet(dataSetName);
+            }
+
             var processedCount = 0;
+            var succeededCount = 0;
             var errors = new List<string>();
 
             foreach (var mapping in spToModelMapping)
@@ -55,8 +82,22 @@ namespace RDLCReportDataSetGenerator
                     }
 
                     var table = CreateDataTableForModel(dataTableName, properties);
+
+                    // 2–4. Add or update only this DataTable; leave all others unchanged.
+                    var existingTable = dataSet.Tables.Contains(dataTableName) ? dataSet.Tables[dataTableName] : null;
+                    succeededCount++;
+
+                    if (existingTable != null && DataTableSchemasEqual(existingTable, table))
+                    {
+                        _logger.LogDebug("Skipped DataTable {TableName} - no schema changes", dataTableName);
+                        continue;
+                    }
+
+                    if (existingTable != null)
+                        dataSet.Tables.Remove(dataTableName);
                     dataSet.Tables.Add(table);
                     processedCount++;
+                    _logger.LogInformation("{Action} DataTable {TableName} from model {ModelName}", existingTable != null ? "Updated" : "Added", dataTableName, modelName);
                 }
                 catch (Exception ex)
                 {
@@ -67,15 +108,20 @@ namespace RDLCReportDataSetGenerator
             if (errors.Count > 0)
             {
                 foreach (var err in errors)
-                    Console.WriteLine($"Warning: {err}");
+                    _logger.LogWarning("{Error}", err);
             }
 
-            if (dataSet.Tables.Count == 0)
+            if (succeededCount == 0)
                 throw new InvalidOperationException(
-                    "No DataTables were created. Ensure model files exist and contain valid property declarations. " +
+                    "No DataTables were created or updated. Ensure model files exist and contain valid property declarations. " +
                     (errors.Count > 0 ? string.Join(" ", errors) : ""));
 
-            string xsdFilePath = Path.Combine(_xsdOutputDirectory, $"{dataSetName}.xsd");
+            if (processedCount == 0)
+            {
+                _logger.LogInformation("No schema changes detected. XSD file unchanged.");
+                return;
+            }
+
             try
             {
                 dataSet.WriteXmlSchema(xsdFilePath);
@@ -89,7 +135,27 @@ namespace RDLCReportDataSetGenerator
                 throw new IOException($"Failed to write XSD file to {xsdFilePath}: {ex.Message}", ex);
             }
 
-            Console.WriteLine($"✅ XSD schema successfully generated at: {Path.GetFullPath(xsdFilePath)} ({processedCount} table(s))");
+            _logger.LogInformation("XSD schema successfully generated at {Path} ({TableCount} table(s))", Path.GetFullPath(xsdFilePath), processedCount);
+        }
+
+        /// <summary>
+        /// Compares two DataTables for schema equality (column names, types, AllowDBNull).
+        /// Column order is ignored.
+        /// </summary>
+        private static bool DataTableSchemasEqual(DataTable a, DataTable b)
+        {
+            if (a.Columns.Count != b.Columns.Count)
+                return false;
+
+            foreach (DataColumn colA in a.Columns)
+            {
+                if (!b.Columns.Contains(colA.ColumnName))
+                    return false;
+                var colB = b.Columns[colA.ColumnName]!;
+                if (colA.DataType != colB.DataType || colA.AllowDBNull != colB.AllowDBNull)
+                    return false;
+            }
+            return true;
         }
 
         /// <summary>
@@ -190,7 +256,7 @@ namespace RDLCReportDataSetGenerator
 
             if (type == typeof(string) && !baseTypeName.Equals("string", StringComparison.OrdinalIgnoreCase))
             {
-                Console.WriteLine($"Info: Unmapped type '{csharpTypeName}'. Defaulting to string.");
+                _logger.LogDebug("Unmapped type '{Type}'. Defaulting to string.", csharpTypeName);
             }
 
             // A column can be null if the C# type is a reference type (like string) or a nullable value type (like int?).

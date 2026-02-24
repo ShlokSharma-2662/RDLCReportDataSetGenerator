@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using RDLCReportDataSetGenerator;
 
 /// <summary>
@@ -7,60 +8,60 @@ public class Program
 {
     /// <summary>
     /// Configures and runs the XSD generation process.
-    /// This method defines the necessary mappings and paths to create an XSD schema
-    /// from specified C# model classes, which is then used as a DataSet for RDLC reports.
     /// </summary>
     /// <returns>Exit code: 0 for success, 1 for failure.</returns>
     public static int Main()
     {
+        using var loggerFactory = LoggerFactory.Create(builder =>
+        {
+            builder
+                .SetMinimumLevel(LogLevel.Information)
+                .AddConsole();
+        });
+        var logger = loggerFactory.CreateLogger<Program>();
+
         try
         {
-            // Name of the root DataSet in the generated XSD file.
-            string dataSetName = "SampleDataSet";
+            string dataSetName = "TestSet";
 
-            // Maps desired DataTable names to the C# model class names.
             Dictionary<string, string> spToModelMapping = new Dictionary<string, string>
             {
-                { "AccountList", "Account_lst_Result" }
+                { "AccountList", "Account_lst_Result" },
+                { "AAutoEmailConfigList", "A_AutoEmailConfig_lst_Result" }
             };
 
-            // The directory path where the C# model files are located.
             string modelsDirectory = @"D:\Azure DevOps\ECMIS_V3\ECMIS.V3.Abstraction\SpModels";
-
-            // The directory path where the generated .xsd file will be saved.
             string xsdOutputDirectory = @"D:\Azure DevOps\ECMIS_V3\ECMIS.V3\Areas\RDLCReports\ReportDataSet";
 
             ValidatePaths(modelsDirectory, xsdOutputDirectory);
 
-            var reportGenerator = new RDLCReportGenerator(modelsDirectory, xsdOutputDirectory);
+            var reportGenerator = new RDLCReportGenerator(modelsDirectory, xsdOutputDirectory, loggerFactory.CreateLogger<RDLCReportGenerator>());
             reportGenerator.GenerateXsd(spToModelMapping, dataSetName);
             return 0;
         }
         catch (ArgumentException ex)
         {
-            Console.Error.WriteLine($"Configuration error: {ex.Message}");
+            logger.LogError("Configuration error: {Message}", ex.Message);
             return 1;
         }
         catch (InvalidOperationException ex)
         {
-            Console.Error.WriteLine($"Operation error: {ex.Message}");
+            logger.LogError("Operation error: {Message}", ex.Message);
             return 1;
         }
         catch (IOException ex)
         {
-            Console.Error.WriteLine($"I/O error: {ex.Message}");
+            logger.LogError(ex, "I/O error: {Message}", ex.Message);
             return 1;
         }
         catch (UnauthorizedAccessException ex)
         {
-            Console.Error.WriteLine($"Access denied: {ex.Message}");
+            logger.LogError("Access denied: {Message}", ex.Message);
             return 1;
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"Unexpected error: {ex.Message}");
-            if (ex.InnerException != null)
-                Console.Error.WriteLine($"  Inner: {ex.InnerException.Message}");
+            logger.LogError(ex, "Unexpected error: {Message}", ex.Message);
             return 1;
         }
     }
