@@ -46,10 +46,11 @@ string xsdOutputDirectory = @"C:\MyProject\Reports\ReportDataSet";
 
 ## How It Works
 
-1. For each mapping, the generator looks for `{ModelClassName}.cs` in the models directory.
-2. Uses Roslyn to parse the C# file and extract property names and types.
-3. Maps C# types to `System.Data` types and builds a typed `DataTable`.
-4. Writes a single XSD schema containing all DataTables to the output directory.
+1. **Load or create DataSet**: If the XSD file already exists, it is loaded; otherwise a new DataSet is created.
+2. **Add or update tables**: For each mapping, the generator looks for `{ModelClassName}.cs` in the models directory.
+3. If the DataTable already exists in the DataSet → **update** it (replace with the new schema). Other DataTables are left unchanged.
+4. If the DataTable does not exist → **add** it as a new table.
+5. Writes the merged schema back to the XSD file. Existing DataTables that are not in the current mappings are preserved.
 
 ## Supported Types
 
@@ -73,6 +74,19 @@ string xsdOutputDirectory = @"C:\MyProject\Reports\ReportDataSet";
 |------|---------|
 | 0 | Success |
 | 1 | Failure (configuration error, I/O error, or no DataTables created) |
+
+## Logging
+
+Uses `Microsoft.Extensions.Logging` with a console provider. Log levels:
+
+| Level | Usage |
+|-------|-------|
+| Information | DataTable add/update, success message |
+| Warning | Missing model files, empty models, processing failures |
+| Error | Configuration, I/O, and unexpected errors (Program) |
+| Debug | XSD load/create, unmapped type fallbacks |
+
+Set `LogLevel.Debug` in `Program.cs` (`SetMinimumLevel(LogLevel.Debug)`) for verbose output.
 
 ## Error Handling
 
